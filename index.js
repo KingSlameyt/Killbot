@@ -1,25 +1,28 @@
 // index.js
-// Minimaler WhatsApp "Ping"-Bot mit @whiskeysockets/baileys
-// Achtung: Nur zu Lernzwecken. Siehe Hinweise zur Legalität und WhatsApp-Policies.
+// Minimaler WhatsApp Bot mit @whiskeysockets/baileys
+// Achtung: Nur zu Lernzwecken. Legalität beachten.
 
-import makeWASocket, {
+import pkg from "@whiskeysockets/baileys";
+const { 
+  default: makeWASocket, 
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
   jidNormalizedUser,
   proto
-} from "@whiskeysockets/baileys";
+} = pkg;
+
 import pino from "pino";
 import { Boom } from "@hapi/boom";
 
 const logger = pino({ level: "info" });
 
 async function startBot() {
-  // 1) Lade neueste Version (optional, aber empfohlen)
+  // 1) Baileys Version laden
   const { version, isLatest } = await fetchLatestBaileysVersion();
   logger.info({ version, isLatest }, "Baileys version info");
 
-  // 2) Auth state (speichert Keys in ./auth_info)
+  // 2) Auth-State
   const { state, saveCreds } = await useMultiFileAuthState("./auth_info");
 
   // 3) Socket erstellen
@@ -30,16 +33,16 @@ async function startBot() {
     auth: state
   });
 
-  // 4) Auth-State automatisch speichern bei Änderungen
+  // 4) Auth-State speichern
   sock.ev.on("creds.update", saveCreds);
 
-  // 5) Event: Verbindung / Disconnect handling
+  // 5) Connection Handling
   sock.ev.on("connection.update", (update) => {
     const { connection, lastDisconnect } = update;
     if (connection === "close") {
-      const reason = (lastDisconnect?.error) ? new Boom(lastDisconnect.error) : null;
+      const reason = lastDisconnect?.error ? new Boom(lastDisconnect.error) : null;
       logger.warn({ lastDisconnect }, "connection closed");
-      // Falls nötig: reconnect logic
+
       if (reason?.output?.statusCode !== DisconnectReason.loggedOut) {
         logger.info("trying to reconnect...");
         startBot().catch(e => logger.error(e));
@@ -51,50 +54,54 @@ async function startBot() {
     }
   });
 
-  // 6) Nachrichten-Handler
+  // 6) Nachrichten-Handler mit switch
   sock.ev.on("messages.upsert", async (m) => {
     try {
       if (!m.messages) return;
+
       for (const msg of m.messages) {
-        if (!msg.message || msg.key?.fromMe) continue; // ignore system or own messages
+        if (!msg.message || msg.key?.fromMe) continue;
 
         const from = msg.key.remoteJid;
         const sender = jidNormalizedUser(msg.key.participant || msg.key.remoteJid);
-        // Extrahiere Text (verschiedene message types)
+
         const messageContent = msg.message.conversation
           || msg.message.extendedTextMessage?.text
           || msg.message.requestPaymentMessage?.note
           || "";
 
-        const text = (typeof messageContent === "string") ? messageContent.trim() : "";
-
-        // Manche Systemnachrichten haben keinen Text
+        const text = typeof messageContent === "string" ? messageContent.trim() : "";
         if (!text) continue;
 
         logger.info({ from, sender, text }, "incoming message");
 
-        // Command: !ping
-        if (text === "!ping" || text.startsWith("!ping ")) {
-          // Versuche Latenz zu berechnen (wenn timestamp vorhanden)
-          let latencyStr = "unknown";
-          try {
-            // msg.messageTimestamp ist seconds since epoch (manchmal msg.messageTimestamp)
-            const ts = msg.messageTimestamp || msg.message?.messageTimestamp || undefined;
-            if (ts) {
-              const latencyMs = Date.now() - (Number(ts) * 1000);
-              latencyStr = `${latencyMs} ms`;
-            }
-          } catch (e) {
-            // fallback: unknown
+        // Befehl extrahieren
+        const [command, ...args] = text.split(" ");
+        switch (command.toLowerCase()) {
+          case "!ping": {
+            let latencyStr = "unknown";
+            try {
+              const ts = msg.messageTimestamp || msg.message?.messageTimestamp;
+              if (ts) latencyStr = `${Date.now() - (Number(ts) * 1000)} ms`;
+            } catch {}
+
+            const reply = `Pong! 🏓\nLatenz: ${latencyStr}\nSender: ${sender}`;
+            await sock.sendMessage(from, { text: reply }, { quoted: msg });
+            logger.info("Replied to !ping");
+            break;
           }
 
-          // Antwort bauen
-          const reply = `Pong! 🏓\nLatenz: ${latencyStr}\nSender: ${sender}`;
-          await sock.sendMessage(from, { text: reply }, { quoted: msg });
-          logger.info("Replied to !ping");
-        }
+          case "!hello": {
+            await sock.sendMessage(from, { text: `Hallo ${sender}! 👋` }, { quoted: msg });
+            logger.info("Replied to !hello");
+            break;
+          }
 
-        // Beispiel: Andere Befehle können hier hinzugefügt werden
+          // Weitere Commands hier hinzufügen
+          default:
+            // Optional: unrecognized commands
+            break;
+        }
       }
     } catch (err) {
       logger.error({ err }, "Fehler im messages.upsert Handler");
@@ -109,6 +116,7 @@ async function startBot() {
   return sock;
 }
 
+// Bot starten
 startBot().catch(err => {
   console.error("Fehler beim Starten des Bots:", err);
 });
